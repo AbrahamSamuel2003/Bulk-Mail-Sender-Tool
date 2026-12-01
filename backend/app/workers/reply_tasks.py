@@ -18,7 +18,11 @@ from app.models.reply import Reply
 from app.models.sending import SendingJob
 from app.models.suppression import SuppressionList
 from app.services.bounce_parser import is_bounce_message, is_permanent_bounce
-from app.services.gmail_service import get_active_sender_account, get_gmail_credentials
+from app.services.gmail_service import (
+    get_active_sender_account,
+    get_gmail_credentials,
+    resolve_smtp_imap_config,
+)
 
 
 def _extract_plain_body(payload: dict[str, Any]) -> str:
@@ -98,11 +102,11 @@ def _record_reply_or_bounce(
 
 
 def _poll_imap_inbox(db, account) -> dict:
-    settings = get_settings()
+    _, _, imap_host, imap_port = resolve_smtp_imap_config(account.email)
     password = decrypt_secret(account.encrypted_refresh_token)
     processed = 0
 
-    with imaplib.IMAP4_SSL(settings.IMAP_HOST, settings.IMAP_PORT) as mail:
+    with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
         mail.login(account.email, password)
         mail.select("INBOX")
         status, data = mail.search(None, "ALL")

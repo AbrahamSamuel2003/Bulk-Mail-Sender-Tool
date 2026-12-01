@@ -113,9 +113,48 @@ def exchange_code_and_store(db: Session, code: str) -> OAuthAccount:
     return account
 
 
+def resolve_smtp_imap_config(email_address: str) -> tuple[str, int, str, int]:
+    """Resolve SMTP/IMAP host and port from sender domain, falling back to Settings."""
+    settings = get_settings()
+    domain = email_address.strip().lower().rsplit("@", 1)[-1] if "@" in email_address else ""
+    if domain in ("gmail.com", "googlemail.com"):
+        return "smtp.gmail.com", 587, "imap.gmail.com", 993
+    if domain in ("outlook.com", "hotmail.com", "live.com", "office365.com"):
+        return "smtp.office365.com", 587, "outlook.office365.com", 993
+    return settings.SMTP_HOST, settings.SMTP_PORT, settings.IMAP_HOST, settings.IMAP_PORT
+
+
+def _connect_and_login_smtp(host: str, port: int, email_address: str, password: str) -> smtplib.SMTP:
+    """Open an authenticated SMTP/SMTP_SSL connection."""
+    context = ssl.create_default_context()
+    if port == 465:
+        server: smtplib.SMTP = smtplib.SMTP_SSL(host, port, context=context, timeout=30)
+    else:
+        server = smtplib.SMTP(host, port, timeout=30)
+        server.ehlo()
+        server.starttls(context=context)
+        server.ehlo()
+    server.login(email_address, password)
+    return server
+
+
 def store_smtp_account(db: Session, email_address: str, password: str) -> OAuthAccount:
-    """Securely encrypt and store an SMTP/IMAP sender account in oauth_accounts."""
+    """Verify SMTP login, then securely encrypt and store sender credentials in oauth_accounts."""
     normalized = email_address.strip().lower()
+    smtp_host, smtp_port, _, _ = resolve_smtp_imap_config(normalized)
+    try:
+        with _connect_and_login_smtp(smtp_host, smtp_port, normalized, password):
+            pass
+    except smtplib.SMTPAuthenticationError as exc:
+        hint = (
+            " For Gmail, enable 2-Step Verification and use a 16-character App Password."
+            if smtp_host == "smtp.gmail.com"
+            else ""
+        )
+        raise ValueError(f"SMTP authentication failed on {smtp_host}:{smtp_port}.{hint}") from exc
+    except Exception as exc:
+        raise ValueError(f"Could not connect to {smtp_host}:{smtp_port}: {exc}") from exc
+
     encrypted_pw = encrypt_secret(password)
     account = db.execute(
         select(OAuthAccount).where(OAuthAccount.provider == "smtp")
@@ -208,18 +247,9 @@ def _send_via_smtp(
     if references:
         message["References"] = references
 
-    context = ssl.create_default_context()
-    if settings.SMTP_PORT == 465:
-        with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, context=context, timeout=30) as server:
-            server.login(account.email, password)
-            server.send_message(message)
-    else:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=30) as server:
-            server.ehlo()
-            server.starttls(context=context)
-            server.ehlo()
-            server.login(account.email, password)
-            server.send_message(message)
+    smtp_host, smtp_port, _, _ = resolve_smtp_imap_config(account.email)
+    with _connect_and_login_smtp(smtp_host, smtp_port, account.email, password) as server:
+        server.send_message(message)
 
     return {
         "message_id": msg_id,

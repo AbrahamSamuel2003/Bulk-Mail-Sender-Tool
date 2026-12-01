@@ -11,6 +11,7 @@ from app.services.gmail_service import (
     exchange_code_and_store,
     get_active_sender_account,
     get_authorization_url,
+    resolve_smtp_imap_config,
     send_email_message,
     store_smtp_account,
 )
@@ -33,21 +34,24 @@ def gmail_status(db: Session = Depends(get_db)) -> dict:
     account = get_active_sender_account(db)
     if not account:
         return {"connected": False, "email": None, "mode": None}
-    settings = get_settings()
+    smtp_host, smtp_port, _, _ = resolve_smtp_imap_config(account.email)
     return {
         "connected": True,
         "email": account.email,
         "mode": account.provider,
-        "smtp_host": settings.SMTP_HOST if account.provider == "smtp" else None,
-        "smtp_port": settings.SMTP_PORT if account.provider == "smtp" else None,
+        "smtp_host": smtp_host if account.provider == "smtp" else None,
+        "smtp_port": smtp_port if account.provider == "smtp" else None,
     }
 
 
 @router.post("/smtp/connect")
 def connect_smtp(payload: SmtpConnectRequest, db: Session = Depends(get_db)) -> dict:
-    """Encrypt and store SMTP/IMAP sender credentials."""
-    account = store_smtp_account(db, payload.email, payload.password)
-    return {"connected": True, "email": account.email, "mode": "smtp"}
+    """Verify, encrypt, and store SMTP/IMAP sender credentials."""
+    try:
+        account = store_smtp_account(db, payload.email, payload.password)
+        return {"connected": True, "email": account.email, "mode": "smtp"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/smtp/disconnect")
