@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { DateFilterBar, DateFilterState } from "@/components/outreach/DateFilterBar";
 import { EmailPreviewDialog } from "@/components/outreach/EmailPreviewDialog";
+import { PausedCampaignDialog } from "@/components/outreach/PausedCampaignDialog";
 import { apiFetch } from "@/lib/api-client";
 import { Campaign, LeadItem, PaginatedLeads } from "@/lib/types";
 
@@ -41,6 +42,10 @@ export function FollowUpStageView({
     search: "",
   });
   const [busy, setBusy] = useState(false);
+  const [pendingPausedSend, setPendingPausedSend] = useState<{
+    sendAllEligible: boolean;
+    forceEarly: boolean;
+  } | null>(null);
   const [modal, setModal] = useState<ProgressModalState>({
     open: false,
     title: "",
@@ -206,13 +211,19 @@ export function FollowUpStageView({
       }
       loadLeads();
     } catch (err) {
-      setModal({
-        open: true,
-        title: "Send Failed",
-        running: false,
-        details: [],
-        errors: [err instanceof Error ? err.message : "Failed to queue follow-up emails."],
-      });
+      const raw = err instanceof Error ? err.message : "Failed to queue follow-up emails.";
+      if (raw.toLowerCase().includes("must be active")) {
+        setModal((m) => ({ ...m, open: false, running: false }));
+        setPendingPausedSend({ sendAllEligible, forceEarly });
+      } else {
+        setModal({
+          open: true,
+          title: "Send Failed",
+          running: false,
+          details: [],
+          errors: [raw],
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -599,6 +610,17 @@ export function FollowUpStageView({
           onSaved={loadLeads}
         />
       )}
+
+      <PausedCampaignDialog
+        open={pendingPausedSend !== null}
+        campaignId={campaignId}
+        onClose={() => setPendingPausedSend(null)}
+        onResumedAndRetry={async () => {
+          if (pendingPausedSend) {
+            await handleSend(pendingPausedSend.sendAllEligible, pendingPausedSend.forceEarly);
+          }
+        }}
+      />
     </div>
   );
 }

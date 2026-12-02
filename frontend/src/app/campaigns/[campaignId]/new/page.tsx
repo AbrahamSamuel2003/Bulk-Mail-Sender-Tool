@@ -5,6 +5,7 @@ import { use, useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { ExcelUploadWizard } from "@/components/campaigns/ExcelUploadWizard";
 import { EmailPreviewDialog } from "@/components/outreach/EmailPreviewDialog";
+import { PausedCampaignDialog } from "@/components/outreach/PausedCampaignDialog";
 import { apiFetch } from "@/lib/api-client";
 import { LeadItem, PaginatedLeads } from "@/lib/types";
 
@@ -18,6 +19,11 @@ export default function CampaignNewStagePage({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewLead, setPreviewLead] = useState<LeadItem | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingSendArgs, setPendingSendArgs] = useState<{
+    sendAll: boolean;
+    specificIds?: string[];
+  } | null>(null);
   const [busyAction, setBusyAction] = useState<"send" | "delete" | null>(null);
 
   const loadLeads = useCallback(async () => {
@@ -69,6 +75,7 @@ export default function CampaignNewStagePage({
 
   async function handleSend(sendAll: boolean, specificIds?: string[]) {
     setBusyAction("send");
+    setErrorMessage(null);
     try {
       const res = await apiFetch<{ queued_count: number; skipped_ineligible: number }>(
         `/campaigns/${campaignId}/send`,
@@ -86,6 +93,18 @@ export default function CampaignNewStagePage({
       );
       if (!specificIds) setSelectedIds(new Set());
       loadLeads();
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : "Failed to send emails.";
+      if (raw.toLowerCase().includes("must be active")) {
+        setPendingSendArgs({ sendAll, specificIds });
+      } else {
+        try {
+          const parsed = JSON.parse(raw) as { detail?: string };
+          setErrorMessage(parsed?.detail || raw);
+        } catch {
+          setErrorMessage(raw);
+        }
+      }
     } finally {
       setBusyAction(null);
     }
@@ -144,6 +163,12 @@ export default function CampaignNewStagePage({
           >
             Refresh Now
           </button>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="rounded border border-[#F1707B] bg-[#FDE7E9] px-4 py-2.5 text-xs font-semibold text-[#A4262C]">
+          {errorMessage}
         </div>
       )}
 
@@ -386,6 +411,17 @@ export default function CampaignNewStagePage({
           onSaved={loadLeads}
         />
       )}
+
+      <PausedCampaignDialog
+        open={pendingSendArgs !== null}
+        campaignId={campaignId}
+        onClose={() => setPendingSendArgs(null)}
+        onResumedAndRetry={async () => {
+          if (pendingSendArgs) {
+            await handleSend(pendingSendArgs.sendAll, pendingSendArgs.specificIds);
+          }
+        }}
+      />
     </div>
   );
 }
