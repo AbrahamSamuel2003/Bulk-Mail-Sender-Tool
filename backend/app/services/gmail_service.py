@@ -5,6 +5,7 @@ from email.utils import make_msgid
 import smtplib
 import ssl
 from typing import Any
+import uuid
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -138,6 +139,17 @@ def _connect_and_login_smtp(host: str, port: int, email_address: str, password: 
     return server
 
 
+def _format_smtp_error(exc: Exception, host: str, port: int, email_address: str) -> str:
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        hint = (
+            " For Gmail, enable 2-Step Verification and use a 16-character App Password."
+            if host == "smtp.gmail.com"
+            else " Check your email password / App-Specific Password in Settings."
+        )
+        return f"SMTP login failed for {email_address} on {host}:{port}.{hint}"
+    return f"SMTP error for {email_address} on {host}:{port}: {exc}"
+
+
 def store_smtp_account(db: Session, email_address: str, password: str) -> OAuthAccount:
     """Verify SMTP login, then securely encrypt and store sender credentials in oauth_accounts."""
     normalized = email_address.strip().lower()
@@ -145,22 +157,17 @@ def store_smtp_account(db: Session, email_address: str, password: str) -> OAuthA
     try:
         with _connect_and_login_smtp(smtp_host, smtp_port, normalized, password):
             pass
-    except smtplib.SMTPAuthenticationError as exc:
-        hint = (
-            " For Gmail, enable 2-Step Verification and use a 16-character App Password."
-            if smtp_host == "smtp.gmail.com"
-            else ""
-        )
-        raise ValueError(f"SMTP authentication failed on {smtp_host}:{smtp_port}.{hint}") from exc
     except Exception as exc:
-        raise ValueError(f"Could not connect to {smtp_host}:{smtp_port}: {exc}") from exc
+        raise ValueError(_format_smtp_error(exc, smtp_host, smtp_port, normalized)) from exc
 
     encrypted_pw = encrypt_secret(password)
     account = db.execute(
-        select(OAuthAccount).where(OAuthAccount.provider == "smtp")
+        select(OAuthAccount).where(
+            OAuthAccount.provider == "smtp",
+            OAuthAccount.email == normalized,
+        )
     ).scalar_one_or_none()
     if account:
-        account.email = normalized
         account.encrypted_refresh_token = encrypted_pw
     else:
         account = OAuthAccount(
@@ -174,16 +181,34 @@ def store_smtp_account(db: Session, email_address: str, password: str) -> OAuthA
     return account
 
 
+def list_sender_accounts(db: Session) -> list[OAuthAccount]:
+    """Return all connected sender accounts ordered by creation time."""
+    return list(
+        db.scalars(select(OAuthAccount).order_by(OAuthAccount.created_at.asc())).all()
+    )
+
+
 def get_active_sender_account(db: Session) -> OAuthAccount | None:
-    """Return connected Gmail OAuth account if present, otherwise SMTP account."""
+    """Return connected Gmail OAuth account if present, otherwise first SMTP account."""
     gmail = db.execute(
-        select(OAuthAccount).where(OAuthAccount.provider == "gmail")
-    ).scalar_one_or_none()
+        select(OAuthAccount).where(OAuthAccount.provider == "gmail").order_by(OAuthAccount.created_at.asc())
+    ).scalars().first()
     if gmail:
         return gmail
     return db.execute(
-        select(OAuthAccount).where(OAuthAccount.provider == "smtp")
-    ).scalar_one_or_none()
+        select(OAuthAccount).where(OAuthAccount.provider == "smtp").order_by(OAuthAccount.created_at.asc())
+    ).scalars().first()
+
+
+def get_sender_account_by_id(
+    db: Session, sender_account_id: uuid.UUID | None
+) -> OAuthAccount | None:
+    """Resolve a specific sender account by ID, falling back to the default active account."""
+    if sender_account_id:
+        acc = db.get(OAuthAccount, sender_account_id)
+        if acc:
+            return acc
+    return get_active_sender_account(db)
 
 
 def get_gmail_credentials(db: Session) -> tuple[Credentials, OAuthAccount]:
@@ -248,8 +273,11 @@ def _send_via_smtp(
         message["References"] = references
 
     smtp_host, smtp_port, _, _ = resolve_smtp_imap_config(account.email)
-    with _connect_and_login_smtp(smtp_host, smtp_port, account.email, password) as server:
-        server.send_message(message)
+    try:
+        with _connect_and_login_smtp(smtp_host, smtp_port, account.email, password) as server:
+            server.send_message(message)
+    except Exception as exc:
+        raise RuntimeError(_format_smtp_error(exc, smtp_host, smtp_port, account.email)) from exc
 
     return {
         "message_id": msg_id,
@@ -266,9 +294,10 @@ def send_email_message(
     thread_id: str | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
+    sender_account_id: uuid.UUID | None = None,
 ) -> dict[str, str]:
-    """Send an individual email via connected Gmail OAuth or encrypted SMTP account."""
-    account = get_active_sender_account(db)
+    """Send an individual email via selected sender account (or default active account)."""
+    account = get_sender_account_by_id(db, sender_account_id)
     if not account:
         raise RuntimeError("No sending email account is connected.")
 

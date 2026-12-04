@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { use, useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
-import { Campaign } from "@/lib/types";
+import { Campaign, SenderAccount } from "@/lib/types";
 
 export default function CampaignLayout({
   children,
@@ -16,6 +16,7 @@ export default function CampaignLayout({
   const { campaignId } = use(params);
   const pathname = usePathname();
   const [campaign, setCampaign] = useState<Campaign | null>(null);
+  const [accounts, setAccounts] = useState<SenderAccount[]>([]);
 
   const loadCampaign = useCallback(async () => {
     try {
@@ -28,7 +29,16 @@ export default function CampaignLayout({
 
   useEffect(() => {
     loadCampaign();
+    apiFetch<SenderAccount[]>("/auth/accounts").then(setAccounts).catch(() => {});
   }, [loadCampaign]);
+
+  async function handleSenderChange(nextAccountId: string) {
+    await apiFetch(`/campaigns/${campaignId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ sender_account_id: nextAccountId || null }),
+    });
+    loadCampaign();
+  }
 
   async function handleAction(action: "pause" | "resume" | "archive") {
     await apiFetch(`/campaigns/${campaignId}/${action}`, { method: "POST" });
@@ -57,7 +67,24 @@ export default function CampaignLayout({
                   {campaign.status}
                 </span>
               </div>
-              <p className="text-xs text-[#605E5C]">Timezone: {campaign.timezone}</p>
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[#605E5C]">
+                <span>Timezone: {campaign.timezone}</span>
+                <span className="flex items-center gap-1.5">
+                  <span>Sender:</span>
+                  <select
+                    value={campaign.sender_account_id || ""}
+                    onChange={(e) => handleSenderChange(e.target.value)}
+                    className="rounded border border-[#EDEBE9] bg-[#FAF9F8] px-2 py-0.5 text-xs font-semibold text-[#323130] focus:border-[#0078D4] focus:outline-none"
+                  >
+                    <option value="">Default (First Connected)</option>
+                    {accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.email}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </div>
             </div>
             <div className="flex gap-2">
               {campaign.status === "active" && (

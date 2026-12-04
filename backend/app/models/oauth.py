@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import DateTime, JSON, String, Text, func
+from sqlalchemy import DateTime, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -9,9 +9,12 @@ from app.core.database import Base
 
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
+    __table_args__ = (
+        UniqueConstraint("provider", "email", name="uq_oauth_accounts_provider_email"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="gmail", unique=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="gmail")
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     encrypted_refresh_token: Mapped[str] = mapped_column(Text, nullable=False)
     encrypted_access_token: Mapped[str | None] = mapped_column(Text, nullable=True)

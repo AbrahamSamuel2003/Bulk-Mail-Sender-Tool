@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
-import { Campaign } from "@/lib/types";
+import { Campaign, SenderAccount } from "@/lib/types";
 
 export default function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [accounts, setAccounts] = useState<SenderAccount[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [timezone, setTimezone] = useState("Asia/Kolkata");
+  const [senderAccountId, setSenderAccountId] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function loadCampaigns() {
@@ -24,6 +26,12 @@ export default function CampaignsPage() {
 
   useEffect(() => {
     loadCampaigns();
+    apiFetch<SenderAccount[]>("/auth/accounts")
+      .then((accs) => {
+        setAccounts(accs);
+        if (accs.length > 0) setSenderAccountId(accs[0].id);
+      })
+      .catch(() => {});
   }, []);
 
   async function handleCreate(e: React.FormEvent) {
@@ -33,7 +41,12 @@ export default function CampaignsPage() {
     try {
       await apiFetch("/campaigns", {
         method: "POST",
-        body: JSON.stringify({ name, description, timezone }),
+        body: JSON.stringify({
+          name,
+          description,
+          timezone,
+          sender_account_id: senderAccountId || null,
+        }),
       });
       setName("");
       setDescription("");
@@ -84,6 +97,26 @@ export default function CampaignsPage() {
                 placeholder="Dental Clinics – November 2026"
                 className="w-full rounded border border-[#8A8886] px-3 py-1.5 text-sm text-[#323130] focus:border-[#0078D4] focus:outline-none"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#323130] mb-1">
+                Sender Email Account
+              </label>
+              <select
+                value={senderAccountId}
+                onChange={(e) => setSenderAccountId(e.target.value)}
+                className="w-full rounded border border-[#8A8886] bg-white px-3 py-1.5 text-sm text-[#323130] focus:border-[#0078D4] focus:outline-none"
+              >
+                {accounts.length === 0 ? (
+                  <option value="">Default (connect in Settings)</option>
+                ) : (
+                  accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.email} ({acc.mode === "smtp" ? acc.smtp_host : "OAuth"})
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
             <div>
               <label className="block text-xs font-semibold text-[#323130] mb-1">Timezone</label>

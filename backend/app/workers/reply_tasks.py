@@ -19,8 +19,8 @@ from app.models.sending import SendingJob
 from app.models.suppression import SuppressionList
 from app.services.bounce_parser import is_bounce_message, is_permanent_bounce
 from app.services.gmail_service import (
-    get_active_sender_account,
     get_gmail_credentials,
+    list_sender_accounts,
     resolve_smtp_imap_config,
 )
 
@@ -169,73 +169,88 @@ def _poll_imap_inbox(db, account) -> dict:
     return {"status": "ok", "processed": processed}
 
 
+def _poll_gmail_oauth(db) -> int:
+    creds, gmail_acc = get_gmail_credentials(db)
+    service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+    msg_list = service.users().messages().list(userId="me", q="in:inbox", maxResults=25).execute()
+    messages = msg_list.get("messages", []) or []
+    processed = 0
+
+    for item in messages:
+        msg_id = item["id"]
+        if db.execute(select(Reply).where(Reply.provider_message_id == msg_id)).scalar_one_or_none():
+            continue
+
+        full_msg = service.users().messages().get(userId="me", id=msg_id, format="full").execute()
+        thread_id = full_msg.get("threadId")
+        headers = {
+            h["name"].lower(): h["value"]
+            for h in full_msg.get("payload", {}).get("headers", [])
+        }
+        _, sender_email = parseaddr(headers.get("from", ""))
+        sender_email = sender_email.lower()
+        if not sender_email or sender_email == gmail_acc.email.lower():
+            continue
+
+        matched_record = (
+            db.execute(
+                select(EmailRecord).where(EmailRecord.provider_thread_id == thread_id)
+            ).scalar_one_or_none()
+            if thread_id
+            else None
+        )
+        if not matched_record:
+            continue
+
+        lead = db.get(Lead, matched_record.lead_id)
+        if not lead:
+            continue
+
+        internal_ms = int(full_msg.get("internalDate", 0))
+        received_at = (
+            datetime.fromtimestamp(internal_ms / 1000.0, tz=timezone.utc)
+            if internal_ms
+            else datetime.now(timezone.utc)
+        )
+
+        _record_reply_or_bounce(
+            db=db,
+            lead=lead,
+            msg_id=msg_id,
+            thread_id=thread_id,
+            received_at=received_at,
+            sender_email=sender_email,
+            subject=headers.get("subject", ""),
+            body=_extract_plain_body(full_msg.get("payload", {})),
+        )
+        processed += 1
+
+    db.commit()
+    return processed
+
+
 def poll_gmail_inbox() -> dict:
-    """Poll connected inbox (Gmail OAuth or IMAP) for replies and bounces."""
+    """Poll all connected inboxes (Gmail OAuth or IMAP) independently for replies and bounces."""
     db = SessionLocal()
     processed = 0
+    errors: list[str] = []
     try:
-        account = get_active_sender_account(db)
-        if not account:
+        accounts = list_sender_accounts(db)
+        if not accounts:
             return {"status": "skipped", "reason": "email_not_connected"}
 
-        if account.provider == "smtp":
-            return _poll_imap_inbox(db, account)
+        for account in accounts:
+            try:
+                if account.provider == "smtp":
+                    res = _poll_imap_inbox(db, account)
+                    processed += res.get("processed", 0)
+                else:
+                    processed += _poll_gmail_oauth(db)
+            except Exception as exc:
+                errors.append(f"{account.email}: {exc}")
 
-        creds, gmail_acc = get_gmail_credentials(db)
-        service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-        msg_list = service.users().messages().list(userId="me", q="in:inbox", maxResults=25).execute()
-        messages = msg_list.get("messages", []) or []
-
-        for item in messages:
-            msg_id = item["id"]
-            if db.execute(select(Reply).where(Reply.provider_message_id == msg_id)).scalar_one_or_none():
-                continue
-
-            full_msg = service.users().messages().get(userId="me", id=msg_id, format="full").execute()
-            thread_id = full_msg.get("threadId")
-            headers = {
-                h["name"].lower(): h["value"]
-                for h in full_msg.get("payload", {}).get("headers", [])
-            }
-            _, sender_email = parseaddr(headers.get("from", ""))
-            sender_email = sender_email.lower()
-            if not sender_email or sender_email == gmail_acc.email.lower():
-                continue
-
-            matched_record = (
-                db.execute(
-                    select(EmailRecord).where(EmailRecord.provider_thread_id == thread_id)
-                ).scalar_one_or_none()
-                if thread_id
-                else None
-            )
-            if not matched_record:
-                continue
-
-            lead = db.get(Lead, matched_record.lead_id)
-            if not lead:
-                continue
-
-            internal_ms = int(full_msg.get("internalDate", 0))
-            received_at = (
-                datetime.fromtimestamp(internal_ms / 1000.0, tz=timezone.utc)
-                if internal_ms
-                else datetime.now(timezone.utc)
-            )
-
-            _record_reply_or_bounce(
-                db=db,
-                lead=lead,
-                msg_id=msg_id,
-                thread_id=thread_id,
-                received_at=received_at,
-                sender_email=sender_email,
-                subject=headers.get("subject", ""),
-                body=_extract_plain_body(full_msg.get("payload", {})),
-            )
-            processed += 1
-
-        db.commit()
-        return {"status": "ok", "processed": processed}
+        if errors and processed == 0:
+            raise RuntimeError("; ".join(errors))
+        return {"status": "ok", "processed": processed, "errors": errors}
     finally:
         db.close()

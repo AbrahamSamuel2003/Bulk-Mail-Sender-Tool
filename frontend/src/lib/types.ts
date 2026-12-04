@@ -1,9 +1,20 @@
+export interface SenderAccount {
+  id: string;
+  email: string;
+  mode: string;
+  smtp_host?: string | null;
+  smtp_port?: number | null;
+  created_at?: string | null;
+}
+
 export interface Campaign {
   id: string;
   name: string;
   description: string | null;
   status: "active" | "paused" | "archived";
   timezone: string;
+  sender_account_id?: string | null;
+  sender_email?: string | null;
   created_at: string | null;
   stage_counts?: Record<string, number>;
   status_counts?: Record<string, number>;

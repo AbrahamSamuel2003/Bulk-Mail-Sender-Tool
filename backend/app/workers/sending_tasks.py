@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 import json
+import logging
 import uuid
+
+logger = logging.getLogger(__name__)
 from sqlalchemy import func, select
 
 from app.core.database import SessionLocal
@@ -86,6 +89,7 @@ def send_single_email_task(job_id_str: str) -> dict:
             subject=record.subject,
             body=record.body,
             thread_id=thread_id,
+            sender_account_id=campaign.sender_account_id,
         )
 
         sent_at = datetime.now(timezone.utc)
@@ -121,6 +125,7 @@ def send_single_email_task(job_id_str: str) -> dict:
     except Exception as exc:
         db.rollback()
         err_str = str(exc)
+        logger.warning("send_single_email_task failed (job=%s): %s", job_id_str, err_str)
         err_lower = err_str.lower()
         if any(
             token in err_lower

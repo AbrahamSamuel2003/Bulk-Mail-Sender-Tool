@@ -9,6 +9,7 @@ from app.models.campaign import Campaign
 from app.models.email_record import EmailRecord
 from app.models.enums import CampaignStatus, JobStatus, LeadStage, LeadStatus
 from app.models.lead import Lead
+from app.models.oauth import OAuthAccount
 from app.models.sending import SendingJob
 
 router = APIRouter(prefix="/campaigns", tags=["Campaigns"])
@@ -18,6 +19,14 @@ class CampaignCreate(BaseModel):
     name: str
     description: str | None = None
     timezone: str = "America/New_York"
+    sender_account_id: uuid.UUID | None = None
+
+
+class CampaignUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    timezone: str | None = None
+    sender_account_id: uuid.UUID | None = None
 
 
 @router.get("")
@@ -29,6 +38,9 @@ def list_campaigns(
     if status_filter:
         stmt = stmt.where(Campaign.status == status_filter)
     campaigns = db.execute(stmt.order_by(Campaign.created_at.desc())).scalars().all()
+    accounts_by_id = {
+        a.id: a.email for a in db.scalars(select(OAuthAccount)).all()
+    }
     return [
         {
             "id": str(c.id),
@@ -36,6 +48,8 @@ def list_campaigns(
             "description": c.description,
             "status": c.status.value,
             "timezone": c.timezone,
+            "sender_account_id": str(c.sender_account_id) if c.sender_account_id else None,
+            "sender_email": accounts_by_id.get(c.sender_account_id) if c.sender_account_id else None,
             "created_at": c.created_at.isoformat() if c.created_at else None,
         }
         for c in campaigns
@@ -44,21 +58,58 @@ def list_campaigns(
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_campaign(payload: CampaignCreate, db: Session = Depends(get_db)) -> dict:
+    if payload.sender_account_id and not db.get(OAuthAccount, payload.sender_account_id):
+        raise HTTPException(status_code=400, detail="Selected sender account not found.")
     campaign = Campaign(
         name=payload.name.strip(),
         description=payload.description,
         timezone=payload.timezone,
+        sender_account_id=payload.sender_account_id,
         status=CampaignStatus.ACTIVE,
     )
     db.add(campaign)
     db.commit()
     db.refresh(campaign)
+    sender_acc = db.get(OAuthAccount, campaign.sender_account_id) if campaign.sender_account_id else None
     return {
         "id": str(campaign.id),
         "name": campaign.name,
         "description": campaign.description,
         "status": campaign.status.value,
         "timezone": campaign.timezone,
+        "sender_account_id": str(campaign.sender_account_id) if campaign.sender_account_id else None,
+        "sender_email": sender_acc.email if sender_acc else None,
+    }
+
+
+@router.patch("/{campaign_id}")
+def update_campaign(
+    campaign_id: uuid.UUID,
+    payload: CampaignUpdate,
+    db: Session = Depends(get_db),
+) -> dict:
+    campaign = db.get(Campaign, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    data = payload.model_dump(exclude_unset=True)
+    if "sender_account_id" in data and data["sender_account_id"] is not None:
+        if not db.get(OAuthAccount, data["sender_account_id"]):
+            raise HTTPException(status_code=400, detail="Selected sender account not found.")
+    for field, val in data.items():
+        if field == "name" and isinstance(val, str):
+            val = val.strip()
+        setattr(campaign, field, val)
+    db.commit()
+    db.refresh(campaign)
+    sender_acc = db.get(OAuthAccount, campaign.sender_account_id) if campaign.sender_account_id else None
+    return {
+        "id": str(campaign.id),
+        "name": campaign.name,
+        "description": campaign.description,
+        "status": campaign.status.value,
+        "timezone": campaign.timezone,
+        "sender_account_id": str(campaign.sender_account_id) if campaign.sender_account_id else None,
+        "sender_email": sender_acc.email if sender_acc else None,
     }
 
 
@@ -87,12 +138,15 @@ def get_campaign(campaign_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     for st, cnt in status_rows:
         status_counts[st.value] = cnt
 
+    sender_acc = db.get(OAuthAccount, campaign.sender_account_id) if campaign.sender_account_id else None
     return {
         "id": str(campaign.id),
         "name": campaign.name,
         "description": campaign.description,
         "status": campaign.status.value,
         "timezone": campaign.timezone,
+        "sender_account_id": str(campaign.sender_account_id) if campaign.sender_account_id else None,
+        "sender_email": sender_acc.email if sender_acc else None,
         "created_at": campaign.created_at.isoformat() if campaign.created_at else None,
         "stage_counts": stage_counts,
         "status_counts": status_counts,

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
+import { SenderAccount } from "@/lib/types";
 
 interface AppSettingsState {
   fu1_interval_days: number;
@@ -31,6 +32,7 @@ interface SenderStatus {
   mode: string | null;
   smtp_host?: string | null;
   smtp_port?: number | null;
+  accounts?: SenderAccount[];
 }
 
 export default function SettingsPage() {
@@ -38,17 +40,32 @@ export default function SettingsPage() {
     connected: false,
     email: null,
     mode: null,
+    accounts: [],
   });
   const [smtpEmail, setSmtpEmail] = useState("");
   const [smtpPassword, setSmtpPassword] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [selectedTestAccountId, setSelectedTestAccountId] = useState<string>("");
   const [testEmail, setTestEmail] = useState("");
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [settings, setSettings] = useState<AppSettingsState | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const loadSenderStatus = useCallback(() => {
     apiFetch<SenderStatus>("/auth/gmail/status")
-      .then(setSenderStatus)
+      .then((data) => {
+        setSenderStatus(data);
+        if (data.accounts && data.accounts.length > 0) {
+          setSelectedTestAccountId((prev) =>
+            prev && data.accounts?.some((a) => a.id === prev)
+              ? prev
+              : data.accounts![0].id
+          );
+        } else {
+          setSelectedTestAccountId("");
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -61,18 +78,31 @@ export default function SettingsPage() {
 
   async function handleConnectSmtp(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/auth/smtp/connect", {
-      method: "POST",
-      body: JSON.stringify({ email: smtpEmail, password: smtpPassword }),
-    });
-    setSmtpPassword("");
-    loadSenderStatus();
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      await apiFetch("/auth/smtp/connect", {
+        method: "POST",
+        body: JSON.stringify({ email: smtpEmail, password: smtpPassword }),
+      });
+      setSmtpEmail("");
+      setSmtpPassword("");
+      loadSenderStatus();
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : "Failed to connect account.";
+      try {
+        const parsed = JSON.parse(raw) as { detail?: string };
+        setConnectError(parsed?.detail || raw);
+      } catch {
+        setConnectError(raw);
+      }
+    } finally {
+      setConnecting(false);
+    }
   }
 
-  async function handleDisconnect() {
-    const endpoint =
-      senderStatus.mode === "smtp" ? "/auth/smtp/disconnect" : "/auth/gmail/disconnect";
-    await apiFetch(endpoint, { method: "POST" });
+  async function handleDeleteAccount(accountId: string) {
+    await apiFetch(`/auth/accounts/${accountId}`, { method: "DELETE" });
     loadSenderStatus();
   }
 
@@ -82,11 +112,20 @@ export default function SettingsPage() {
     try {
       const res = await apiFetch<{ sent: boolean; message_id: string }>("/auth/test-email", {
         method: "POST",
-        body: JSON.stringify({ to_email: testEmail }),
+        body: JSON.stringify({
+          to_email: testEmail,
+          account_id: selectedTestAccountId || null,
+        }),
       });
-      setTestResult(`Test email sent (${res.message_id})`);
+      setTestResult({ ok: true, msg: `Test email sent (${res.message_id})` });
     } catch (err) {
-      setTestResult(err instanceof Error ? err.message : "Failed to send test email");
+      const raw = err instanceof Error ? err.message : "Failed to send test email";
+      try {
+        const parsed = JSON.parse(raw) as { detail?: string };
+        setTestResult({ ok: false, msg: parsed?.detail || raw });
+      } catch {
+        setTestResult({ ok: false, msg: raw });
+      }
     }
   }
 
@@ -144,33 +183,57 @@ export default function SettingsPage() {
       )}
 
       <div className="rounded border border-[#EDEBE9] bg-white p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-[#323130]">Sending Email Account</h2>
-        {senderStatus.connected ? (
+        <div>
+          <h2 className="text-sm font-semibold text-[#323130]">Sending Email Accounts</h2>
+          <p className="text-xs text-[#605E5C]">
+            Connect multiple Zoho, Gmail, or Outlook accounts and choose which sender each campaign uses.
+          </p>
+        </div>
+
+        {(senderStatus.accounts?.length ?? 0) > 0 && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-[#107C10]">
-                Connected as <strong>{senderStatus.email}</strong> (
-                {senderStatus.mode === "smtp"
-                  ? `SMTP ${senderStatus.smtp_host}:${senderStatus.smtp_port}`
-                  : "Gmail OAuth"}
-                )
-              </p>
-              <button
-                onClick={handleDisconnect}
-                className="rounded border border-[#F1707B] bg-[#FDE7E9] px-3 py-1 text-xs font-semibold text-[#A4262C] hover:bg-[#FBD0D4]"
-              >
-                Disconnect
-              </button>
+            <div className="divide-y divide-[#EDEBE9] rounded border border-[#EDEBE9] bg-[#FAF9F8]">
+              {senderStatus.accounts!.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-[#107C10]">{acc.email}</span>
+                    <span className="ml-2 text-[#605E5C]">
+                      ({acc.mode === "smtp" ? `${acc.smtp_host}:${acc.smtp_port}` : "Gmail OAuth"})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAccount(acc.id)}
+                    className="rounded border border-[#F1707B] bg-[#FDE7E9] px-2.5 py-1 text-[11px] font-semibold text-[#A4262C] hover:bg-[#FBD0D4]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
             </div>
 
             <form onSubmit={handleSendTest} className="flex flex-wrap items-center gap-2 border-t border-[#EDEBE9] pt-3">
+              <select
+                value={selectedTestAccountId}
+                onChange={(e) => setSelectedTestAccountId(e.target.value)}
+                className="w-full rounded border border-[#8A8886] bg-white px-2.5 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none sm:w-56 sm:py-1"
+              >
+                {senderStatus.accounts!.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    From: {acc.email}
+                  </option>
+                ))}
+              </select>
               <input
                 required
                 type="email"
                 placeholder="Send test email to..."
                 value={testEmail}
                 onChange={(e) => setTestEmail(e.target.value)}
-                className="w-full rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none sm:w-64 sm:py-1"
+                className="w-full rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none sm:w-56 sm:py-1"
               />
               <button
                 type="submit"
@@ -178,40 +241,54 @@ export default function SettingsPage() {
               >
                 Send Test Email
               </button>
-              {testResult && <span className="text-xs text-[#605E5C]">{testResult}</span>}
+              {testResult && (
+                <span
+                  className={`text-xs font-semibold ${
+                    testResult.ok ? "text-[#107C10]" : "text-[#A4262C]"
+                  }`}
+                >
+                  {testResult.msg}
+                </span>
+              )}
             </form>
           </div>
-        ) : (
-          <form onSubmit={handleConnectSmtp} className="space-y-3">
-            <p className="text-xs text-[#605E5C]">
-              Connect your sending email account (credentials are encrypted at rest):
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                required
-                type="email"
-                placeholder="Email (e.g. founder@ss40network.com)"
-                value={smtpEmail}
-                onChange={(e) => setSmtpEmail(e.target.value)}
-                className="rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none"
-              />
-              <input
-                required
-                type="password"
-                placeholder="Password / App Password"
-                value={smtpPassword}
-                onChange={(e) => setSmtpPassword(e.target.value)}
-                className="rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="rounded bg-[#0078D4] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#106EBE]"
-            >
-              Save Sending Account
-            </button>
-          </form>
         )}
+
+        <form onSubmit={handleConnectSmtp} className="space-y-3 border-t border-[#EDEBE9] pt-3">
+          <p className="text-xs font-semibold text-[#323130]">
+            Add Sending Account (credentials are verified &amp; encrypted at rest)
+          </p>
+          {connectError && (
+            <div className="rounded border border-[#F1707B] bg-[#FDE7E9] p-2.5 text-xs text-[#A4262C]">
+              {connectError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <input
+              required
+              type="email"
+              placeholder="Email (e.g. name@gmail.com or founder@ss40network.com)"
+              value={smtpEmail}
+              onChange={(e) => setSmtpEmail(e.target.value)}
+              className="rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none"
+            />
+            <input
+              required
+              type="password"
+              placeholder="Password / 16-char Gmail App Password"
+              value={smtpPassword}
+              onChange={(e) => setSmtpPassword(e.target.value)}
+              className="rounded border border-[#8A8886] px-3 py-1.5 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={connecting}
+            className="rounded bg-[#0078D4] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#106EBE] disabled:opacity-50"
+          >
+            {connecting ? "Verifying & Saving..." : "Add Sending Account"}
+          </button>
+        </form>
       </div>
 
       {settings && (
