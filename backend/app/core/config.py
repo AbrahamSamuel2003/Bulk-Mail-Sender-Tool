@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "groq"  # groq | gemini | openai
     GROQ_API_KEY: str = ""
     GROQ_FALLBACK_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.0-flash"
     OPENAI_API_KEY: str = ""

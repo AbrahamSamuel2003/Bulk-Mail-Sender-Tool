@@ -7,6 +7,11 @@ if TYPE_CHECKING:
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+GROQ_FALLBACK_MODELS = [
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+]
 
 
 class AIQuotaExhaustedError(RuntimeError):
@@ -66,14 +71,27 @@ def get_ai_clients_for_provider(provider_override: str | None = None) -> list[tu
     candidates: list[tuple["OpenAI", str, str]] = []
 
     if provider == "groq":
+        models_order: list[str] = []
+        for m in [settings.GROQ_MODEL, *GROQ_FALLBACK_MODELS]:
+            if m and m not in models_order:
+                models_order.append(m)
+
+        keys: list[tuple[str, str]] = []
         if settings.GROQ_API_KEY:
-            candidates.append(
-                (OpenAI(api_key=settings.GROQ_API_KEY, base_url=GROQ_BASE_URL, timeout=25.0), settings.GROQ_MODEL, "groq-primary")
-            )
+            keys.append((settings.GROQ_API_KEY, "groq-primary"))
         if settings.GROQ_FALLBACK_API_KEY:
-            candidates.append(
-                (OpenAI(api_key=settings.GROQ_FALLBACK_API_KEY, base_url=GROQ_BASE_URL, timeout=25.0), settings.GROQ_MODEL, "groq-fallback")
-            )
+            keys.append((settings.GROQ_FALLBACK_API_KEY, "groq-fallback"))
+
+        for model_name in models_order:
+            for api_key, key_label in keys:
+                candidates.append(
+                    (
+                        OpenAI(api_key=api_key, base_url=GROQ_BASE_URL, timeout=25.0),
+                        model_name,
+                        f"{key_label}:{model_name}",
+                    )
+                )
+
         if settings.GEMINI_API_KEY:
             candidates.append(
                 (OpenAI(api_key=settings.GEMINI_API_KEY, base_url=GEMINI_BASE_URL, timeout=25.0), settings.GEMINI_MODEL, "gemini-fallback")
@@ -269,7 +287,9 @@ def generate_followup_email(
                 last_error = exc
                 if _is_quota_or_rate_error(exc):
                     last_quota_error = exc
-                    break  # Try next fallback key
+                    break  # Try next fallback key/model
+                if "404" in str(exc) or "does not exist" in str(exc).lower():
+                    break  # Skip unavailable model and try next fallback
 
     if last_quota_error is not None:
         raise AIQuotaExhaustedError(
