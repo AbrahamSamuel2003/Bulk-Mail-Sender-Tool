@@ -402,29 +402,6 @@ def enqueue_campaign_emails(
                 continue
         eligible_leads.append(lead)
 
-    # Pre-generate any missing follow-up drafts concurrently
-    if payload.stage != EmailStage.INITIAL and payload.auto_generate and eligible_leads:
-        need_gen: list[Lead] = []
-        for lead in eligible_leads:
-            rec = db.execute(
-                select(EmailRecord).where(
-                    EmailRecord.lead_id == lead.id,
-                    EmailRecord.stage == payload.stage,
-                )
-            ).scalar_one_or_none()
-            if not rec or not rec.body.strip():
-                need_gen.append(lead)
-        if need_gen:
-            gen_map, gen_errors, ai_quota_exhausted = _generate_batch_concurrently(
-                db=db,
-                campaign=campaign,
-                leads=need_gen,
-                stage=payload.stage,
-                app_settings=app_settings,
-            )
-            generated_count = len(gen_map)
-            errors.extend(gen_errors)
-
     for lead in eligible_leads:
         record = db.execute(
             select(EmailRecord).where(
@@ -433,9 +410,33 @@ def enqueue_campaign_emails(
             )
         ).scalar_one_or_none()
 
-        if not record or record.send_status == SendStatus.SENT or not record.body.strip():
+        if record and record.send_status == SendStatus.SENT:
             skipped_other += 1
             continue
+
+        if payload.stage == EmailStage.INITIAL:
+            if not record or not record.body.strip():
+                skipped_other += 1
+                continue
+        else:
+            if not record:
+                if not payload.auto_generate:
+                    skipped_other += 1
+                    continue
+                record = EmailRecord(
+                    lead_id=lead.id,
+                    campaign_id=campaign.id,
+                    stage=payload.stage,
+                    subject="",
+                    body="",
+                    ai_generated=False,
+                    send_status=SendStatus.QUEUED,
+                )
+                db.add(record)
+                db.flush()
+            elif not record.body.strip() and not payload.auto_generate:
+                skipped_other += 1
+                continue
 
         existing_job = db.execute(
             select(SendingJob).where(SendingJob.email_record_id == record.id)

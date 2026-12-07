@@ -182,7 +182,9 @@ export function FollowUpStageView({
       });
 
       const details = [
-        `AI Drafts Generated: ${res.generated_count}`,
+        res.generated_count > 0
+          ? `AI Drafts Generated: ${res.generated_count}`
+          : `AI Mode: Generating 1-by-1 as each email sends`,
         `Emails Queued for Sending: ${res.queued_count}`,
       ];
       if (res.skipped_not_due > 0) {

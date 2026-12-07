@@ -1,21 +1,24 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import uuid
-
-logger = logging.getLogger(__name__)
 from sqlalchemy import func, select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import SessionLocal
 from app.models.campaign import Campaign
-from app.models.email_record import EmailRecord
+from app.models.email_record import AIGenerationLog, EmailRecord
 from app.models.enums import CampaignStatus, EmailStage, JobStatus, LeadStage, LeadStatus, SendStatus, SuppressionReason
 from app.models.lead import Lead
+from app.models.reply import Reply
 from app.models.sending import SendingEvent, SendingJob
 from app.models.settings import ApplicationSettings
 from app.models.suppression import SuppressionList
+from app.services.ai_service import AIQuotaExhaustedError, generate_followup_email
 from app.services.dns_service import verify_email_domain_dns
 from app.services.gmail_service import send_email_message
+
+logger = logging.getLogger(__name__)
 from app.services.scheduling_service import (
     calculate_followup_due_date,
     get_campaign_day_bounds_utc,
@@ -81,6 +84,78 @@ def send_single_email_task(job_id_str: str) -> dict:
         dns_ok, dns_msg = verify_email_domain_dns(lead.email)
         if not dns_ok:
             raise ValueError(dns_msg)
+
+        app_settings = db.execute(select(ApplicationSettings)).scalar_one_or_none()
+
+        # Just-in-time 1-by-1 AI generation for follow-ups without a pre-generated draft
+        if record.stage != EmailStage.INITIAL and not (record.body or "").strip():
+            prior_records = db.scalars(
+                select(EmailRecord)
+                .where(EmailRecord.lead_id == lead.id, EmailRecord.stage != record.stage)
+                .order_by(EmailRecord.created_at.asc())
+            ).all()
+            prior_emails = [
+                {"stage": r.stage.value, "subject": r.subject, "body": r.body}
+                for r in prior_records
+            ]
+            reply_rows = db.scalars(
+                select(Reply).where(Reply.lead_id == lead.id).order_by(Reply.received_at.asc())
+            ).all()
+            replies = [{"sender": r.sender_email, "body": r.body or ""} for r in reply_rows]
+            ai_config = (app_settings.ai_prompt_config if app_settings else {}) or {}
+
+            try:
+                ai_result = generate_followup_email(
+                    stage=record.stage,
+                    practice_name=lead.practice_name,
+                    contact_name=lead.contact_name,
+                    campaign_name=campaign.name,
+                    campaign_description=campaign.description,
+                    prior_emails=prior_emails,
+                    replies=replies,
+                    ai_prompt_config=ai_config,
+                    provider_override=ai_config.get("provider"),
+                )
+            except AIQuotaExhaustedError as quota_exc:
+                err_msg = str(quota_exc)
+                logger.warning("AI quota/rate-limit hit for job=%s; rescheduling +60s: %s", job_id_str, err_msg)
+                if app_settings:
+                    cfg = dict(app_settings.ai_prompt_config or {})
+                    cfg["ai_quota_exhausted"] = True
+                    cfg["ai_quota_error"] = err_msg
+                    app_settings.ai_prompt_config = cfg
+                    flag_modified(app_settings, "ai_prompt_config")
+                job.status = JobStatus.PENDING
+                job.scheduled_at = datetime.now(timezone.utc) + timedelta(seconds=60)
+                job.last_error = err_msg
+                record.send_status = SendStatus.QUEUED
+                db.add(SendingEvent(sending_job_id=job.id, event_type="ai_rescheduled", detail=err_msg))
+                db.commit()
+                return {"status": "rescheduled", "reason": err_msg}
+
+            if app_settings:
+                cfg = dict(app_settings.ai_prompt_config or {})
+                if cfg.get("ai_quota_exhausted") or cfg.get("ai_quota_error"):
+                    cfg["ai_quota_exhausted"] = False
+                    cfg["ai_quota_error"] = None
+                    app_settings.ai_prompt_config = cfg
+                    flag_modified(app_settings, "ai_prompt_config")
+
+            record.subject = ai_result["subject"]
+            record.body = ai_result["body"]
+            record.ai_generated = True
+            record.ai_generated_subject = ai_result["subject"]
+            record.ai_generated_body = ai_result["body"]
+            db.add(
+                AIGenerationLog(
+                    email_record_id=record.id,
+                    model=ai_result["model"],
+                    prompt_snapshot=ai_result["prompt_snapshot"],
+                    generated_subject=ai_result["subject"],
+                    generated_body=ai_result["body"],
+                )
+            )
+            db.flush()
 
         job.attempt_count += 1
         result = send_email_message(
