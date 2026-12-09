@@ -297,3 +297,81 @@ def generate_followup_email(
         ) from last_quota_error
 
     raise ValueError(f"AI failed to generate a non-empty email body: {last_error or 'Empty response'}")
+
+
+def parse_raw_emails_to_leads(raw_text: str) -> tuple[list[dict[str, str]], str]:
+    """
+    Parse unstructured raw email/lead text into structured rows using Gemini first,
+    falling back to Groq if Gemini is unavailable.
+    Returns (rows, model_used).
+    """
+    from openai import OpenAI
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    candidates: list[tuple[OpenAI, str]] = []
+    if settings.GEMINI_API_KEY:
+        candidates.append(
+            (
+                OpenAI(api_key=settings.GEMINI_API_KEY, base_url=GEMINI_BASE_URL, timeout=60.0),
+                settings.GEMINI_MODEL or "gemini-3.5-flash-lite",
+            )
+        )
+    # Fallback to Groq models if Gemini fails or is not configured
+    for c, m, lbl in get_ai_clients_for_provider("groq"):
+        if not lbl.startswith("gemini"):
+            candidates.append((c, m))
+
+    system_prompt = (
+        "You extract outreach email leads from raw unstructured text into clean structured JSON.\n"
+        "For EVERY lead/email found in the text, extract:\n"
+        '- "practice_name": Company, clinic, business, or recipient organization name (if only a person name exists, use that).\n'
+        '- "contact_name": Contact person name (or "" if not mentioned).\n'
+        '- "email": Recipient email address (exact email string, or "" if missing).\n'
+        '- "subject": Email subject line (or "" if missing).\n'
+        '- "body": Full email message body preserving paragraphs/line breaks.\n\n'
+        'Respond ONLY with valid JSON: {"leads": [{"practice_name": "...", "contact_name": "...", "email": "...", "subject": "...", "body": "..."}]}.'
+    )
+
+    last_error: Exception | None = None
+    for client, model in candidates:
+        try:
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": raw_text},
+                ],
+                "temperature": 0.1,
+                "max_tokens": 8192,
+            }
+            try:
+                resp = client.chat.completions.create(**kwargs, response_format={"type": "json_object"})
+            except Exception:
+                resp = client.chat.completions.create(**kwargs)
+
+            raw_out = (resp.choices[0].message.content or "").strip()
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_out, flags=re.IGNORECASE | re.DOTALL).strip()
+            parsed = json.loads(cleaned)
+            leads_list = parsed.get("leads") if isinstance(parsed, dict) else parsed
+            if isinstance(leads_list, list):
+                normalized: list[dict[str, str]] = []
+                for item in leads_list:
+                    if not isinstance(item, dict):
+                        continue
+                    normalized.append(
+                        {
+                            "practice_name": str(item.get("practice_name") or "").strip(),
+                            "contact_name": str(item.get("contact_name") or "").strip(),
+                            "email": str(item.get("email") or "").strip().lower(),
+                            "subject": str(item.get("subject") or "").strip(),
+                            "body": str(item.get("body") or "").strip(),
+                        }
+                    )
+                if normalized:
+                    return normalized, model
+        except Exception as exc:
+            last_error = exc
+            continue
+
+    raise ValueError(f"AI failed to parse raw text into leads: {last_error or 'No leads extracted'}")

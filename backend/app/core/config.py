@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     GROQ_FALLBACK_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-20b"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     OPENAI_API_KEY: str = ""
     OPENAI_DEFAULT_MODEL: str = "gpt-4o-mini"
 

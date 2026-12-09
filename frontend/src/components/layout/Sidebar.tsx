@@ -6,6 +6,7 @@ import {
   Ban,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   FolderKanban,
   History,
   LayoutDashboard,
@@ -16,6 +17,7 @@ import {
 
 const globalNav = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/lead-builder", label: "AI Lead Builder", icon: FileSpreadsheet },
   { href: "/campaigns", label: "Campaigns", icon: FolderKanban },
   { href: "/history", label: "Email History", icon: History },
   { href: "/replies", label: "Replies", icon: MessageSquareReply },
