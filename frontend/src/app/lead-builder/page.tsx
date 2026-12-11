@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Loader2, Sparkles, Upload } from "lucide-react";
+import { Download, Loader2, Upload } from "lucide-react";
 import { API_BASE, apiFetch } from "@/lib/api-client";
 import { Campaign } from "@/lib/types";
 
@@ -221,21 +221,14 @@ export default function LeadBuilderPage() {
           className="w-full rounded border border-[#8A8886] p-3 text-xs text-[#323130] focus:border-[#0078D4] focus:outline-none"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[11px] text-[#605E5C]">
-            Powered by Gemini (`gemini-3.5-flash-lite`) with automatic Groq fallback.
-          </span>
+        <div className="flex flex-wrap items-center justify-end gap-3">
           <button
             type="button"
             disabled={parsing || !rawText.trim()}
             onClick={handleParse}
             className="inline-flex items-center gap-2 rounded bg-[#0078D4] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#106EBE] disabled:opacity-50"
           >
-            {parsing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
+            {parsing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {parsing ? "Parsing & Validating..." : "Parse & Validate with AI"}
           </button>
         </div>
