@@ -31,7 +31,7 @@ class ApplicationSettings(Base):
             "length": "concise (3-5 sentences)",
             "style": "avoid promotional hype, reference prior email naturally",
             "restrictions": "never invent facts about the business or claim unprovided services",
-            "signature_footer": 'Reply "no" and you won\'t hear from me again.',
+            "signature_footer": "",
         },
     )
     updated_at: Mapped[datetime] = mapped_column(

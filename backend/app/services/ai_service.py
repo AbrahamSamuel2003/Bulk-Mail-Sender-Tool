@@ -155,9 +155,11 @@ def build_followup_prompt(
         "restrictions",
         "NEVER invent facts, locations, services, or claims not explicitly present in Previous Email History.",
     )
-    signature_footer = ai_prompt_config.get(
-        "signature_footer",
-        'Reply "no" and you won\'t hear from me again.',
+    raw_footer = (ai_prompt_config.get("signature_footer") or "").strip()
+    signature_footer = (
+        ""
+        if raw_footer == 'Reply "no" and you won\'t hear from me again.'
+        else raw_footer
     )
 
     history_lines = []
@@ -173,6 +175,12 @@ def build_followup_prompt(
         else "None"
     )
 
+    footer_rule = (
+        f"- Include this line at the very bottom: {signature_footer}\n\n"
+        if signature_footer
+        else "- Do NOT include any automated opt-out or unsubscribe line like 'Reply \"no\" and you won\\'t hear from me again.'\n\n"
+    )
+
     return (
         f"Task: {stage_guidance}\n\n"
         f"Lead Details:\n"
@@ -183,7 +191,7 @@ def build_followup_prompt(
         f"Rules:\n"
         f"- Tone: {tone}\n"
         f"- Strict Context-Lock: {restrictions}\n"
-        f"- Include this opt-out line at the very bottom: {signature_footer}\n\n"
+        f"{footer_rule}"
         f"Previous Email History (ONLY source of truth for facts):\n{history_block}\n\n"
         f"Reply History:\n{reply_block}\n\n"
         f'Respond ONLY with valid JSON: {{"subject": "...", "body": "..."}}.'
