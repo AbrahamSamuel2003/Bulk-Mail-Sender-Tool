@@ -5,6 +5,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -28,6 +29,51 @@ from app.services.ai_service import AIQuotaExhaustedError, generate_followup_ema
 from app.workers.sending_tasks import dispatch_due_jobs
 
 router = APIRouter(tags=["Emails"])
+
+
+def _create_email_record_or_fetch(
+    db: Session,
+    *,
+    lead_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    stage: EmailStage,
+    subject: str,
+    body: str,
+    ai_generated: bool,
+    ai_generated_subject: str | None = None,
+    ai_generated_body: str | None = None,
+    send_status: SendStatus = SendStatus.DRAFT,
+) -> tuple[EmailRecord, bool]:
+    """Insert an EmailRecord inside a savepoint, returning (record, created).
+
+    If a concurrent request already inserted (lead_id, stage), roll back only
+    the savepoint and return the existing EmailRecord so callers never crash
+    with UniqueViolation or leave the outer Session in a rolled-back state.
+    """
+    record = EmailRecord(
+        lead_id=lead_id,
+        campaign_id=campaign_id,
+        stage=stage,
+        subject=subject,
+        body=body,
+        ai_generated=ai_generated,
+        ai_generated_subject=ai_generated_subject,
+        ai_generated_body=ai_generated_body,
+        send_status=send_status,
+    )
+    try:
+        with db.begin_nested():
+            db.add(record)
+            db.flush()
+        return record, True
+    except IntegrityError:
+        existing = db.execute(
+            select(EmailRecord).where(
+                EmailRecord.lead_id == lead_id,
+                EmailRecord.stage == stage,
+            )
+        ).scalar_one()
+        return existing, False
 
 
 class EmailRecordUpdate(BaseModel):
@@ -237,7 +283,8 @@ def _generate_batch_concurrently(
                     existing_target.send_status = SendStatus.DRAFT
                     record = existing_target
                 else:
-                    record = EmailRecord(
+                    record, created = _create_email_record_or_fetch(
+                        db,
                         lead_id=lead_obj.id,
                         campaign_id=campaign.id,
                         stage=stage,
@@ -248,8 +295,14 @@ def _generate_batch_concurrently(
                         ai_generated_body=ai_result["body"],
                         send_status=SendStatus.DRAFT,
                     )
-                    db.add(record)
-                    db.flush()
+                    if not created:
+                        record.subject = ai_result["subject"]
+                        record.body = ai_result["body"]
+                        record.ai_generated = True
+                        record.ai_generated_subject = ai_result["subject"]
+                        record.ai_generated_body = ai_result["body"]
+                        if record.send_status not in (SendStatus.QUEUED, SendStatus.SENT):
+                            record.send_status = SendStatus.DRAFT
 
                 db.add(
                     AIGenerationLog(
@@ -423,7 +476,8 @@ def enqueue_campaign_emails(
                 if not payload.auto_generate:
                     skipped_other += 1
                     continue
-                record = EmailRecord(
+                record, _ = _create_email_record_or_fetch(
+                    db,
                     lead_id=lead.id,
                     campaign_id=campaign.id,
                     stage=payload.stage,
@@ -432,8 +486,6 @@ def enqueue_campaign_emails(
                     ai_generated=False,
                     send_status=SendStatus.QUEUED,
                 )
-                db.add(record)
-                db.flush()
             elif not record.body.strip() and not payload.auto_generate:
                 skipped_other += 1
                 continue
