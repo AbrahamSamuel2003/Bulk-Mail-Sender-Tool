@@ -9,6 +9,7 @@ from app.api.v1 import (
     history,
     imports,
     leads,
+    logs,
     replies,
     sending,
     settings,
@@ -29,3 +30,4 @@ api_router.include_router(replies.router)
 api_router.include_router(sending.router)
 api_router.include_router(suppression.router)
 api_router.include_router(settings.router)
+api_router.include_router(logs.router)

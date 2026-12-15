@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   MessageSquareReply,
   Settings,
+  Terminal,
   X,
 } from "lucide-react";
 
@@ -22,6 +23,7 @@ const globalNav = [
   { href: "/history", label: "Email History", icon: History },
   { href: "/replies", label: "Replies", icon: MessageSquareReply },
   { href: "/suppressed", label: "Suppressed", icon: Ban },
+  { href: "/logs", label: "Server Logs", icon: Terminal },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
