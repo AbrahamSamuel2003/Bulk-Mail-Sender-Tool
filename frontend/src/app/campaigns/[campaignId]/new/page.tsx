@@ -4,6 +4,10 @@ import Link from "next/link";
 import { use, useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { ExcelUploadWizard } from "@/components/campaigns/ExcelUploadWizard";
+import {
+  BatchProgressModal,
+  BatchProgressModalState,
+} from "@/components/outreach/BatchProgressModal";
 import { EmailPreviewDialog } from "@/components/outreach/EmailPreviewDialog";
 import { PausedCampaignDialog } from "@/components/outreach/PausedCampaignDialog";
 import { apiFetch } from "@/lib/api-client";
@@ -25,6 +29,18 @@ export default function CampaignNewStagePage({
     specificIds?: string[];
   } | null>(null);
   const [busyAction, setBusyAction] = useState<"send" | "delete" | null>(null);
+  const [modal, setModal] = useState<BatchProgressModalState>({
+    open: false,
+    title: "",
+    running: false,
+    progress: null,
+    details: [],
+    errors: [],
+  });
+  const [sendTracker, setSendTracker] = useState<{
+    leadIds: string[];
+    total: number;
+  } | null>(null);
 
   const loadLeads = useCallback(async () => {
     try {
@@ -53,10 +69,64 @@ export default function CampaignNewStagePage({
   ).length;
 
   useEffect(() => {
-    if (queuedCount === 0) return;
+    if (queuedCount === 0 && !sendTracker) return;
     const timer = setInterval(loadLeads, 3000);
     return () => clearInterval(timer);
-  }, [queuedCount, loadLeads]);
+  }, [queuedCount, sendTracker, loadLeads]);
+
+  useEffect(() => {
+    if (!sendTracker) return;
+    const trackedSet = new Set(sendTracker.leadIds);
+    const stillQueued = leads.filter(
+      (l) =>
+        trackedSet.has(l.id) &&
+        (l.email_record?.send_status === "queued" || l.email_record?.job_status === "processing")
+    ).length;
+    const failedRows = leads.filter(
+      (l) =>
+        trackedSet.has(l.id) &&
+        (l.email_record?.send_status === "failed" || l.email_record?.job_status === "failed")
+    );
+    const completedCount = Math.max(0, sendTracker.total - stillQueued);
+    const sentCount = Math.max(0, completedCount - failedRows.length);
+    const sendErrors = failedRows.map(
+      (l) => `${l.email}: ${l.email_record?.last_error || "Failed to send"}`
+    );
+
+    if (stillQueued === 0) {
+      setModal((m) => ({
+        ...m,
+        title: failedRows.length > 0 ? "Sending Finished with Errors" : "Sending Complete",
+        running: false,
+        progress: {
+          current: sendTracker.total,
+          total: sendTracker.total,
+          label: "Sent",
+          remaining: 0,
+          failed: failedRows.length,
+        },
+        details: [
+          `Sent: ${sentCount} / ${sendTracker.total}`,
+          ...(failedRows.length > 0 ? [`Failed / Suppressed: ${failedRows.length}`] : []),
+        ],
+        errors: sendErrors,
+      }));
+      setSendTracker(null);
+    } else {
+      setModal((m) => ({
+        ...m,
+        running: true,
+        progress: {
+          current: sentCount,
+          total: sendTracker.total,
+          label: "Sent",
+          remaining: stillQueued,
+          failed: failedRows.length,
+        },
+        errors: sendErrors,
+      }));
+    }
+  }, [leads, sendTracker]);
 
   function toggleAll() {
     if (selectedIds.size === leads.length) {
@@ -74,8 +144,29 @@ export default function CampaignNewStagePage({
   }
 
   async function handleSend(sendAll: boolean, specificIds?: string[]) {
+    const candidateLeadIds = specificIds
+      ? specificIds
+      : sendAll
+        ? leads
+            .filter(
+              (l) =>
+                Boolean(l.email_record?.body && l.email_record.body.trim()) &&
+                l.email_record?.send_status !== "sent"
+            )
+            .map((l) => l.id)
+        : Array.from(selectedIds);
+
+    setSendTracker(null);
     setBusyAction("send");
     setErrorMessage(null);
+    setModal({
+      open: true,
+      title: "Queueing Initial Emails",
+      running: true,
+      progress: null,
+      details: ["Checking eligibility and queueing initial emails..."],
+      errors: [],
+    });
     try {
       const res = await apiFetch<{ queued_count: number; skipped_ineligible: number }>(
         `/campaigns/${campaignId}/send`,
@@ -91,19 +182,62 @@ export default function CampaignNewStagePage({
       setStatusMessage(
         `Queued ${res.queued_count} initial emails (${res.skipped_ineligible} skipped).`
       );
-      if (!specificIds) setSelectedIds(new Set());
+      if (res.queued_count > 0) {
+        if (!specificIds) setSelectedIds(new Set());
+        setSendTracker({
+          leadIds: candidateLeadIds,
+          total: res.queued_count,
+        });
+        setModal({
+          open: true,
+          title: "Sending Initial Emails",
+          running: true,
+          progress: {
+            current: 0,
+            total: res.queued_count,
+            label: "Sent",
+            remaining: res.queued_count,
+            failed: 0,
+          },
+          details: [
+            `Queued ${res.queued_count} initial email(s) (${res.skipped_ineligible} skipped).`,
+            "You can close this popup anytime — sending continues in the background.",
+          ],
+          errors: [],
+        });
+      } else {
+        setModal({
+          open: true,
+          title: "No Emails Queued",
+          running: false,
+          progress: null,
+          details: [`Queued 0 initial emails (${res.skipped_ineligible} skipped).`],
+          errors: [],
+        });
+      }
       loadLeads();
     } catch (err) {
       const raw = err instanceof Error ? err.message : "Failed to send emails.";
       if (raw.toLowerCase().includes("must be active")) {
+        setModal((m) => ({ ...m, open: false, running: false }));
         setPendingSendArgs({ sendAll, specificIds });
       } else {
+        let msg = raw;
         try {
           const parsed = JSON.parse(raw) as { detail?: string };
-          setErrorMessage(parsed?.detail || raw);
+          msg = parsed?.detail || raw;
         } catch {
-          setErrorMessage(raw);
+          // keep raw
         }
+        setErrorMessage(msg);
+        setModal({
+          open: true,
+          title: "Send Failed",
+          running: false,
+          progress: null,
+          details: [],
+          errors: [msg],
+        });
       }
     } finally {
       setBusyAction(null);
@@ -411,6 +545,14 @@ export default function CampaignNewStagePage({
           onSaved={loadLeads}
         />
       )}
+
+      <BatchProgressModal
+        modal={modal}
+        onClose={() => {
+          setSendTracker(null);
+          setModal((m) => ({ ...m, open: false }));
+        }}
+      />
 
       <PausedCampaignDialog
         open={pendingSendArgs !== null}

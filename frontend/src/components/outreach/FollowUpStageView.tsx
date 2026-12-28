@@ -2,22 +2,16 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import {
+  BatchProgressModal,
+  BatchProgressModalState,
+} from "@/components/outreach/BatchProgressModal";
 import { DateFilterBar, DateFilterState } from "@/components/outreach/DateFilterBar";
 import { EmailPreviewDialog } from "@/components/outreach/EmailPreviewDialog";
 import { PausedCampaignDialog } from "@/components/outreach/PausedCampaignDialog";
 import { apiFetch } from "@/lib/api-client";
 import { Campaign, LeadItem, PaginatedLeads } from "@/lib/types";
-
-interface ProgressModalState {
-  open: boolean;
-  title: string;
-  running: boolean;
-  details: string[];
-  errors: string[];
-  canSendEarly?: boolean;
-  lastSendAll?: boolean;
-}
 
 export function FollowUpStageView({
   campaignId,
@@ -46,13 +40,19 @@ export function FollowUpStageView({
     sendAllEligible: boolean;
     forceEarly: boolean;
   } | null>(null);
-  const [modal, setModal] = useState<ProgressModalState>({
+  const [modal, setModal] = useState<BatchProgressModalState>({
     open: false,
     title: "",
     running: false,
+    progress: null,
     details: [],
     errors: [],
   });
+  const [sendTracker, setSendTracker] = useState<{
+    leadIds: string[];
+    total: number;
+    baseDetails: string[];
+  } | null>(null);
 
   useEffect(() => {
     apiFetch<Campaign>(`/campaigns/${campaignId}`)
@@ -87,10 +87,64 @@ export function FollowUpStageView({
   ).length;
 
   useEffect(() => {
-    if (queuedCount === 0) return;
+    if (queuedCount === 0 && !sendTracker) return;
     const timer = setInterval(loadLeads, 3000);
     return () => clearInterval(timer);
-  }, [queuedCount, loadLeads]);
+  }, [queuedCount, sendTracker, loadLeads]);
+
+  useEffect(() => {
+    if (!sendTracker) return;
+    const trackedSet = new Set(sendTracker.leadIds);
+    const stillQueued = leads.filter(
+      (l) =>
+        trackedSet.has(l.id) &&
+        (l.email_record?.send_status === "queued" || l.email_record?.job_status === "processing")
+    ).length;
+    const failedRows = leads.filter(
+      (l) =>
+        trackedSet.has(l.id) &&
+        (l.email_record?.send_status === "failed" || l.email_record?.job_status === "failed")
+    );
+    const completedCount = Math.max(0, sendTracker.total - stillQueued);
+    const sentCount = Math.max(0, completedCount - failedRows.length);
+    const sendErrors = failedRows.map(
+      (l) => `${l.email}: ${l.email_record?.last_error || "Failed to send"}`
+    );
+
+    if (stillQueued === 0) {
+      setModal((m) => ({
+        ...m,
+        title: failedRows.length > 0 ? "Sending Finished with Errors" : "Sending Complete",
+        running: false,
+        progress: {
+          current: sendTracker.total,
+          total: sendTracker.total,
+          label: "Sent",
+          remaining: 0,
+          failed: failedRows.length,
+        },
+        details: [
+          `Sent: ${sentCount} / ${sendTracker.total}`,
+          ...(failedRows.length > 0 ? [`Failed / Suppressed: ${failedRows.length}`] : []),
+        ],
+        errors: sendErrors,
+      }));
+      setSendTracker(null);
+    } else {
+      setModal((m) => ({
+        ...m,
+        running: true,
+        progress: {
+          current: sentCount,
+          total: sendTracker.total,
+          label: "Sent",
+          remaining: stillQueued,
+          failed: failedRows.length,
+        },
+        errors: sendErrors,
+      }));
+    }
+  }, [leads, sendTracker]);
 
   function toggleOne(id: string) {
     const next = new Set(selectedIds);
@@ -100,40 +154,123 @@ export function FollowUpStageView({
   }
 
   async function handleGenerate(generateAll: boolean) {
+    const targetIds = generateAll
+      ? leads
+          .filter(
+            (l) =>
+              !(l.email_record?.body && l.email_record.body.trim()) &&
+              l.email_record?.send_status !== "sent"
+          )
+          .map((l) => l.id)
+      : Array.from(selectedIds);
+
+    if (targetIds.length === 0) {
+      setModal({
+        open: true,
+        title: "AI Drafts Already Ready",
+        running: false,
+        progress: null,
+        details: [
+          generateAll
+            ? "All active leads in this stage already have a Draft Ready. Select specific leads and click Generate Selected (AI) if you want to regenerate them."
+            : "Please select at least one lead first.",
+        ],
+        errors: [],
+      });
+      return;
+    }
+
+    const CHUNK_SIZE = 5;
+    const total = targetIds.length;
+    setSendTracker(null);
     setBusy(true);
     setModal({
       open: true,
       title: "Generating AI Follow-Up Drafts",
       running: true,
-      details: ["Analyzing prior emails and generating concise follow-ups..."],
+      progress: {
+        current: 0,
+        total,
+        label: "Generated",
+        remaining: total,
+        failed: 0,
+      },
+      details: ["Generating personalized drafts in batches of 5..."],
       errors: [],
     });
+
+    let generatedTotal = 0;
+    let processedTotal = 0;
+    let quotaExhausted = false;
+    const allErrors: string[] = [];
+
     try {
-      const res = await apiFetch<{
-        generated_count: number;
-        errors: { email: string; error: string }[];
-        ai_quota_exhausted?: boolean;
-      }>(`/campaigns/${campaignId}/followups/generate`, {
-        method: "POST",
-        body: JSON.stringify({
-          stage,
-          lead_ids: generateAll ? null : Array.from(selectedIds),
-          generate_all: generateAll,
-        }),
-      });
+      for (let i = 0; i < total; i += CHUNK_SIZE) {
+        const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+        const res = await apiFetch<{
+          generated_count: number;
+          errors: { email: string; error: string }[];
+          ai_quota_exhausted?: boolean;
+        }>(`/campaigns/${campaignId}/followups/generate`, {
+          method: "POST",
+          body: JSON.stringify({
+            stage,
+            lead_ids: chunk,
+            generate_all: false,
+          }),
+        });
+
+        generatedTotal += res.generated_count;
+        processedTotal += chunk.length;
+        for (const err of res.errors) {
+          allErrors.push(`${err.email}: ${err.error}`);
+        }
+        if (res.ai_quota_exhausted) {
+          quotaExhausted = true;
+        }
+
+        const remaining = Math.max(0, total - processedTotal);
+        setModal({
+          open: true,
+          title: "Generating AI Follow-Up Drafts",
+          running: !quotaExhausted && remaining > 0,
+          progress: {
+            current: Math.min(processedTotal, total),
+            total,
+            label: "Generated",
+            remaining,
+            failed: allErrors.length,
+          },
+          details: [`Generated ${generatedTotal} of ${total} draft(s) so far...`],
+          errors: [...allErrors],
+        });
+        loadLeads();
+
+        if (quotaExhausted) {
+          break;
+        }
+      }
+
       const details = [
-        `Generated ${res.generated_count} AI follow-up draft(s).`,
+        `Generated ${generatedTotal} AI follow-up draft(s).`,
         "Review any draft with Preview / Edit before sending.",
       ];
-      if (res.ai_quota_exhausted) {
+      if (quotaExhausted) {
         details.push("Warning: All AI keys hit their token limit. Check Settings.");
       }
       setModal({
         open: true,
         title: "AI Generation Complete",
         running: false,
+        progress: {
+          current: Math.min(processedTotal, total),
+          total,
+          label: "Generated",
+          remaining: Math.max(0, total - processedTotal),
+          failed: allErrors.length,
+        },
         details,
-        errors: res.errors.map((e) => `${e.email}: ${e.error}`),
+        errors: allErrors,
       });
       loadLeads();
     } catch (err) {
@@ -141,8 +278,15 @@ export function FollowUpStageView({
         open: true,
         title: "AI Generation Error",
         running: false,
-        details: [],
-        errors: [err instanceof Error ? err.message : "Failed to generate drafts."],
+        progress: {
+          current: Math.min(processedTotal, total),
+          total,
+          label: "Generated",
+          remaining: Math.max(0, total - processedTotal),
+          failed: allErrors.length,
+        },
+        details: generatedTotal > 0 ? [`Saved ${generatedTotal} draft(s) before error.`] : [],
+        errors: [...allErrors, err instanceof Error ? err.message : "Failed to generate drafts."],
       });
     } finally {
       setBusy(false);
@@ -150,14 +294,19 @@ export function FollowUpStageView({
   }
 
   async function handleSend(sendAllEligible: boolean, forceEarly = ignoreDueDate) {
+    const candidateLeadIds = sendAllEligible
+      ? leads.filter((l) => forceEarly || l.is_eligible !== false).map((l) => l.id)
+      : Array.from(selectedIds);
+
+    setSendTracker(null);
     setBusy(true);
     setModal({
       open: true,
-      title: "Generating & Sending Follow-Up Emails",
+      title: "Queueing Follow-Up Emails",
       running: true,
+      progress: null,
       details: [
-        "1. Checking eligibility and generating any missing AI follow-up drafts...",
-        "2. Queueing emails for controlled delivery...",
+        "1. Checking eligibility and queueing emails for controlled delivery...",
       ],
       errors: [],
     });
@@ -199,17 +348,40 @@ export function FollowUpStageView({
         details.push("Warning: All AI keys exhausted tokens. Check Settings.");
       }
 
-      setModal({
-        open: true,
-        title: res.queued_count > 0 ? "Emails Queued for Sending" : "No Emails Queued",
-        running: false,
-        details,
-        errors: res.errors.map((e) => `${e.email}: ${e.error}`),
-        canSendEarly: res.skipped_not_due > 0 && res.queued_count === 0,
-        lastSendAll: sendAllEligible,
-      });
       if (res.queued_count > 0) {
         setSelectedIds(new Set());
+        setSendTracker({
+          leadIds: candidateLeadIds,
+          total: res.queued_count,
+          baseDetails: details,
+        });
+        setModal({
+          open: true,
+          title: "Sending Follow-Up Emails",
+          running: true,
+          progress: {
+            current: 0,
+            total: res.queued_count,
+            label: "Sent",
+            remaining: res.queued_count,
+            failed: 0,
+          },
+          details: [...details, "You can close this popup anytime — sending continues in the background."],
+          errors: res.errors.map((e) => `${e.email}: ${e.error}`),
+          canSendEarly: false,
+          lastSendAll: sendAllEligible,
+        });
+      } else {
+        setModal({
+          open: true,
+          title: "No Emails Queued",
+          running: false,
+          progress: null,
+          details,
+          errors: res.errors.map((e) => `${e.email}: ${e.error}`),
+          canSendEarly: res.skipped_not_due > 0 && res.queued_count === 0,
+          lastSendAll: sendAllEligible,
+        });
       }
       loadLeads();
     } catch (err) {
@@ -536,74 +708,17 @@ export function FollowUpStageView({
         </div>
       </div>
 
-      {/* Centered Fluent 2 Progress Popup with X */}
-      {modal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md overflow-hidden rounded border border-[#EDEBE9] bg-white shadow-lg">
-            <div className="flex items-center justify-between border-b border-[#EDEBE9] bg-[#F3F2F1] px-4 py-2.5">
-              <h3 className="text-sm font-semibold text-[#323130]">{modal.title}</h3>
-              <button
-                type="button"
-                aria-label="Close popup"
-                onClick={() => setModal((m) => ({ ...m, open: false }))}
-                className="rounded p-1 text-[#605E5C] hover:bg-[#E1DFDD] hover:text-[#323130]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 p-5 text-xs text-[#323130]">
-              {modal.running && (
-                <div className="flex items-center gap-2.5 font-semibold text-[#0078D4]">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Processing request...</span>
-                </div>
-              )}
-
-              {modal.details.length > 0 && (
-                <ul className="space-y-1.5">
-                  {modal.details.map((line, idx) => (
-                    <li key={idx} className="text-[#323130]">
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {modal.errors.length > 0 && (
-                <div className="rounded border border-[#F1707B] bg-[#FDE7E9] p-3 text-[#A4262C] space-y-1 max-h-40 overflow-y-auto">
-                  <p className="font-semibold">Errors:</p>
-                  {modal.errors.map((err, idx) => (
-                    <p key={idx}>{err}</p>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 border-t border-[#EDEBE9] bg-[#FAF9F8] px-4 py-2.5">
-              {modal.canSendEarly && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIgnoreDueDate(true);
-                    handleSend(Boolean(modal.lastSendAll), true);
-                  }}
-                  className="rounded border border-[#0078D4] bg-[#EFF6FC] px-3 py-1.5 text-xs font-semibold text-[#0078D4] hover:bg-[#DEECF9]"
-                >
-                  Send Anyway (Include Upcoming)
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setModal((m) => ({ ...m, open: false }))}
-                className="rounded bg-[#0078D4] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#106EBE]"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <BatchProgressModal
+        modal={modal}
+        onClose={() => {
+          setSendTracker(null);
+          setModal((m) => ({ ...m, open: false }));
+        }}
+        onSendEarly={() => {
+          setIgnoreDueDate(true);
+          handleSend(Boolean(modal.lastSendAll), true);
+        }}
+      />
 
       {previewLead && (
         <EmailPreviewDialog
