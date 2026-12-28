@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import email as email_stdlib
 from email.utils import parseaddr, parsedate_to_datetime
 import imaplib
+import logging
 from typing import Any
 
 from googleapiclient.discovery import build
@@ -229,6 +230,10 @@ def _poll_gmail_oauth(db) -> int:
     return processed
 
 
+logger = logging.getLogger(__name__)
+_IMAP_DISABLED_ACCOUNTS: set[str] = set()
+
+
 def poll_gmail_inbox() -> dict:
     """Poll all connected inboxes (Gmail OAuth or IMAP) independently for replies and bounces."""
     db = SessionLocal()
@@ -240,6 +245,8 @@ def poll_gmail_inbox() -> dict:
             return {"status": "skipped", "reason": "email_not_connected"}
 
         for account in accounts:
+            if account.provider == "smtp" and account.email.lower() in _IMAP_DISABLED_ACCOUNTS:
+                continue
             try:
                 if account.provider == "smtp":
                     res = _poll_imap_inbox(db, account)
@@ -247,7 +254,15 @@ def poll_gmail_inbox() -> dict:
                 else:
                     processed += _poll_gmail_oauth(db)
             except Exception as exc:
-                errors.append(f"{account.email}: {exc}")
+                msg = str(exc)
+                if account.provider == "smtp" and "yet to enable imap" in msg.lower():
+                    _IMAP_DISABLED_ACCOUNTS.add(account.email.lower())
+                    logger.info(
+                        "IMAP polling skipped for %s (IMAP is disabled on this mailbox).",
+                        account.email,
+                    )
+                    continue
+                errors.append(f"{account.email}: {msg}")
 
         if errors and processed == 0:
             raise RuntimeError("; ".join(errors))

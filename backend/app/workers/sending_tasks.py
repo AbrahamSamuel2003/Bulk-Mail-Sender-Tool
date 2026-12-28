@@ -196,6 +196,12 @@ def send_single_email_task(job_id_str: str) -> dict:
         job.status = JobStatus.COMPLETED
         db.add(SendingEvent(sending_job_id=job.id, event_type="sent", detail=result["message_id"]))
         db.commit()
+        logger.info(
+            "Sent %s email to %s (campaign=%s)",
+            record.stage.value,
+            lead.email,
+            campaign.name,
+        )
         return {"status": "sent", "message_id": result["message_id"]}
     except Exception as exc:
         db.rollback()

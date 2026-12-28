@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Copy, Trash2, Check } from "lucide-react";
+import { RefreshCw, Copy, Download, Trash2, Check } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 
 interface LogEntry {
@@ -24,6 +24,7 @@ interface LogsResponse {
 }
 
 type LevelFilter = "ALL" | "ERROR" | "WARNING" | "INFO";
+type SourceFilter = "ALL" | "WORKERS" | "HTTP" | "AI";
 
 function levelBadgeStyle(level: string): string {
   if (level === "ERROR" || level === "CRITICAL") {
@@ -48,6 +49,7 @@ export default function ServerLogsPage() {
   const [counts, setCounts] = useState({ total: 0, error: 0, warning: 0, info: 0 });
   const [totalBuffered, setTotalBuffered] = useState(0);
   const [level, setLevel] = useState<LevelFilter>("ALL");
+  const [source, setSource] = useState<SourceFilter>("ALL");
   const [search, setSearch] = useState("");
   const [includePolling, setIncludePolling] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -60,6 +62,7 @@ export default function ServerLogsPage() {
     try {
       const params = new URLSearchParams({
         level,
+        source,
         include_polling: String(includePolling),
         limit: "250",
       });
@@ -78,7 +81,7 @@ export default function ServerLogsPage() {
     } finally {
       setLoading(false);
     }
-  }, [level, search, includePolling]);
+  }, [level, source, search, includePolling]);
 
   useEffect(() => {
     loadLogs();
@@ -101,13 +104,17 @@ export default function ServerLogsPage() {
     }
   }
 
-  async function handleCopy() {
-    const text = items
+  function formatLogsText(): string {
+    return items
       .map(
         (item) =>
           `[${formatTimestamp(item.timestamp)}] [${item.level}] [${item.logger}] ${item.message}`
       )
       .join("\n");
+  }
+
+  async function handleCopy() {
+    const text = formatLogsText();
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -115,6 +122,19 @@ export default function ServerLogsPage() {
     } catch {
       // Ignore clipboard failures on restricted contexts
     }
+  }
+
+  function handleDownload() {
+    const text = formatLogsText();
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `server-logs-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   const levelTabs: { key: LevelFilter; label: string; count: number }[] = [
@@ -152,6 +172,15 @@ export default function ServerLogsPage() {
           >
             {copied ? <Check className="h-3.5 w-3.5 text-[#107C10]" /> : <Copy className="h-3.5 w-3.5" />}
             {copied ? "Copied" : "Copy"}
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={items.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-[2px] border border-[#EDEBE9] bg-white px-3 py-1.5 text-xs font-medium text-[#323130] hover:bg-[#F3F2F1] disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download
           </button>
           <button
             type="button"
@@ -193,6 +222,17 @@ export default function ServerLogsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs text-[#323130]">
+            <select
+              value={source}
+              onChange={(e) => setSource(e.target.value as SourceFilter)}
+              aria-label="Filter log source"
+              className="rounded-[2px] border border-[#EDEBE9] bg-[#FAF9F8] px-2 py-1 text-xs text-[#323130] focus:border-[#0078D4] focus:bg-white focus:outline-none"
+            >
+              <option value="ALL">All Sources</option>
+              <option value="WORKERS">Sending &amp; Workers</option>
+              <option value="HTTP">HTTP Requests</option>
+              <option value="AI">AI Calls</option>
+            </select>
             <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
@@ -208,6 +248,11 @@ export default function ServerLogsPage() {
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
                 className="accent-[#0078D4]"
+              />
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  autoRefresh ? "bg-[#107C10]" : "bg-[#A19F9D]"
+                }`}
               />
               Auto-refresh (5s)
             </label>

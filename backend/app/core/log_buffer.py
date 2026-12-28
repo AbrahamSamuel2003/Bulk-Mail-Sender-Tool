@@ -58,9 +58,29 @@ def _is_polling_access_log(entry: dict[str, Any]) -> bool:
     return '" 200 ' in msg or '" 304 ' in msg or msg.endswith('" 200') or msg.endswith('" 304')
 
 
+def _matches_source(entry: dict[str, Any], source: str) -> bool:
+    norm = (source or "ALL").strip().upper()
+    if norm == "ALL":
+        return True
+    logger_name = entry.get("logger", "")
+    if norm == "WORKERS":
+        return logger_name.startswith("app.workers") or logger_name.startswith("app.services")
+    if norm == "HTTP":
+        return logger_name.startswith("uvicorn") or logger_name == "app.http"
+    if norm == "AI":
+        return (
+            logger_name.startswith("httpx")
+            or "groq" in logger_name.lower()
+            or "gemini" in logger_name.lower()
+            or "ai_service" in logger_name.lower()
+        )
+    return True
+
+
 def query_logs(
     *,
     level: str = "ALL",
+    source: str = "ALL",
     search: str = "",
     include_polling: bool = False,
     limit: int = 200,
@@ -71,6 +91,8 @@ def query_logs(
 
     if not include_polling:
         entries = [e for e in entries if not _is_polling_access_log(e)]
+
+    entries = [e for e in entries if _matches_source(e, source)]
 
     counts = {
         "total": len(entries),
