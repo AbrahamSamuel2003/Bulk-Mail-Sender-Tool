@@ -350,11 +350,6 @@ export function FollowUpStageView({
 
       if (res.queued_count > 0) {
         setSelectedIds(new Set());
-        setSendTracker({
-          leadIds: candidateLeadIds,
-          total: res.queued_count,
-          baseDetails: details,
-        });
         setModal({
           open: true,
           title: "Sending Follow-Up Emails",
@@ -371,6 +366,12 @@ export function FollowUpStageView({
           canSendEarly: false,
           lastSendAll: sendAllEligible,
         });
+        await loadLeads();
+        setSendTracker({
+          leadIds: candidateLeadIds,
+          total: res.queued_count,
+          baseDetails: details,
+        });
       } else {
         setModal({
           open: true,
@@ -382,8 +383,8 @@ export function FollowUpStageView({
           canSendEarly: res.skipped_not_due > 0 && res.queued_count === 0,
           lastSendAll: sendAllEligible,
         });
+        loadLeads();
       }
-      loadLeads();
     } catch (err) {
       const raw = err instanceof Error ? err.message : "Failed to queue follow-up emails.";
       if (raw.toLowerCase().includes("must be active")) {

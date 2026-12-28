@@ -184,10 +184,6 @@ export default function CampaignNewStagePage({
       );
       if (res.queued_count > 0) {
         if (!specificIds) setSelectedIds(new Set());
-        setSendTracker({
-          leadIds: candidateLeadIds,
-          total: res.queued_count,
-        });
         setModal({
           open: true,
           title: "Sending Initial Emails",
@@ -205,6 +201,11 @@ export default function CampaignNewStagePage({
           ],
           errors: [],
         });
+        await loadLeads();
+        setSendTracker({
+          leadIds: candidateLeadIds,
+          total: res.queued_count,
+        });
       } else {
         setModal({
           open: true,
@@ -214,8 +215,8 @@ export default function CampaignNewStagePage({
           details: [`Queued 0 initial emails (${res.skipped_ineligible} skipped).`],
           errors: [],
         });
+        loadLeads();
       }
-      loadLeads();
     } catch (err) {
       const raw = err instanceof Error ? err.message : "Failed to send emails.";
       if (raw.toLowerCase().includes("must be active")) {
